@@ -1,0 +1,326 @@
+name: mariadb-observability
+
+services:
+
+  # =========================
+  # MARIADB
+  # =========================
+
+  mariadb:
+    build:
+      context: ./mariadb
+    container_name: mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MARIADB_DATABASE: ${MARIADB_DATABASE}
+      MARIADB_USER: ${MARIADB_APP_USER}
+      MARIADB_PASSWORD: ${MARIADB_APP_PASSWORD}
+      MARIADB_MONITOR_PASSWORD: ${MARIADB_MONITOR_PASSWORD}
+      MARIADB_MONITOR_USER: ${MARIADB_MONITOR_USER}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --general-log=ON
+      - --general-log-file=/var/log/mysql/general.log
+      - --slow-query-log=ON
+      - --slow-query-log-file=/var/log/mysql/slow.log
+      - --long-query-time=0.5
+      - --log-output=FILE
+      - --log-error=/var/log/mysql/error.log
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - mariadb_logs:/var/log/mysql
+      - ./mariadb/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "3307:3306"
+    healthcheck:
+      test:
+        - CMD
+        - healthcheck.sh
+        - --connect
+        - --innodb_initialized
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - observability
+      
+  # =========================
+  # MICROSERVICES
+  # =========================
+
+  app:
+    build:
+      context: ./app
+    container_name: api-gateway
+    restart: unless-stopped
+    environment:
+      OTEL_SERVICE_NAME: api-gateway
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
+      OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_PROPAGATORS: tracecontext,baggage
+      OTEL_PYTHON_LOG_CORRELATION: "true"
+      
+      ORDER_SERVICE_URL: http://order-service:8000
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
+      INVENTORY_SERVICE_URL: http://inventory-service:8000
+    depends_on:
+      alloy:
+        condition: service_started
+      order-service:
+        condition: service_started
+      customer-service:
+        condition: service_started
+      inventory-service:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    networks:
+      - observability
+
+  customer-service:
+    build:
+      context: ./customer-service
+    container_name: customer-service
+    restart: unless-stopped
+    environment:
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_NAME: ${MARIADB_DATABASE}
+      DB_USER: ${MARIADB_APP_USER}
+      DB_PASSWORD: ${MARIADB_APP_PASSWORD}
+      OTEL_SERVICE_NAME: customer-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
+      OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_PROPAGATORS: tracecontext,baggage
+      OTEL_PYTHON_LOG_CORRELATION: "true"
+      OTEL_PYTHON_DISABLED_INSTRUMENTATIONS: pymysql
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      alloy:
+        condition: service_started
+    networks:
+      - observability
+
+  inventory-service:
+    build:
+      context: ./inventory-service
+    container_name: inventory-service
+    restart: unless-stopped
+    environment:
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_NAME: ${MARIADB_DATABASE}
+      DB_USER: ${MARIADB_APP_USER}
+      DB_PASSWORD: ${MARIADB_APP_PASSWORD}
+      OTEL_SERVICE_NAME: inventory-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
+      OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_PROPAGATORS: tracecontext,baggage
+      OTEL_PYTHON_LOG_CORRELATION: "true"
+      OTEL_PYTHON_DISABLED_INSTRUMENTATIONS: pymysql
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      alloy:
+        condition: service_started
+    networks:
+      - observability
+
+  order-service:
+    build:
+      context: ./order-service
+    container_name: order-service
+    restart: unless-stopped
+    environment:
+      DB_HOST: mariadb
+      DB_PORT: "3306"
+      DB_NAME: ${MARIADB_DATABASE}
+      DB_USER: ${MARIADB_APP_USER}
+      DB_PASSWORD: ${MARIADB_APP_PASSWORD}
+      CUSTOMER_SERVICE_URL: http://customer-service:8000
+      INVENTORY_SERVICE_URL: http://inventory-service:8000
+      OTEL_SERVICE_NAME: order-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
+      OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_PROPAGATORS: tracecontext,baggage
+      OTEL_PYTHON_LOG_CORRELATION: "true"
+      OTEL_PYTHON_DISABLED_INSTRUMENTATIONS: pymysql
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      alloy:
+        condition: service_started
+      customer-service:
+        condition: service_started
+      inventory-service:
+        condition: service_started
+    networks:
+      - observability
+
+  # =========================
+  # ALLOY
+  # =========================
+
+  alloy:
+    image: grafana/alloy:latest
+    container_name: alloy
+    restart: unless-stopped
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - --stability.level=public-preview
+      - /etc/alloy/config.alloy
+    environment:
+      MYSQL_DSN: ${MARIADB_MONITOR_USER}:${MARIADB_MONITOR_PASSWORD}@tcp(mariadb:3306)/
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - mariadb_logs:/var/log/mysql:ro
+      - alloy_data:/var/lib/alloy/data
+      - ./data/mariadb-json:/var/log/export
+    ports:
+      - "12345:12345"
+      - "4317:4317"
+      - "4318:4318"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      loki:
+        condition: service_started
+      tempo:
+        condition: service_started
+      prometheus:
+        condition: service_started
+    networks:
+      - observability
+
+
+  # =========================
+  # PROMETHEUS
+  # =========================
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+    ports:
+      - "9090:9090"
+    networks:
+      - observability
+
+  # =========================
+  # LOKI
+  # =========================
+
+  loki:
+    image: grafana/loki:latest
+    container_name: loki
+    restart: unless-stopped
+    command:
+      - -config.file=/etc/loki/loki.yml
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+    networks:
+      - observability
+
+  # =========================
+  # TEMPO
+  # =========================
+
+  tempo:
+    image: grafana/tempo:latest
+    container_name: tempo
+    restart: unless-stopped
+    command:
+      - -config.file=/etc/tempo/tempo.yml
+    volumes:
+      - ./tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo_data:/var/tempo
+    ports:
+      - "3200:3200"
+    networks:
+      - observability
+
+
+  # =========================
+  # GRAFANA
+  # =========================
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_HOST: "smtp.gmail.com:587"
+      GF_SMTP_USER: "6810210505@psu.ac.th"
+      GF_SMTP_PASSWORD: "${GRAFANA_SMTP_PASSWORD}"
+      GF_SMTP_FROM_ADDRESS: "tanapon12548@gmail.com"
+      GF_SMTP_FROM_NAME: "alert"
+      GF_SMTP_STARTTLS_POLICY: "Mandatory"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+    networks:
+      - observability
+
+# =========================
+# VOLUMES
+# =========================
+
+volumes:
+  mariadb_data:
+  mariadb_logs:
+  alloy_data:
+  prometheus_data:
+  loki_data:
+  tempo_data:
+  grafana_data:
+
+
+# =========================
+# NETWORK
+# =========================
+
+networks:
+  observability:
+    driver: bridge
+
+

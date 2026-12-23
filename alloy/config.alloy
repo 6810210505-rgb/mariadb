@@ -1,0 +1,165 @@
+// =====================================================
+// 1. MARIADB METRICS EXPORTER
+// =====================================================
+
+prometheus.exporter.mysql "mariadb" {
+    data_source_name = sys.env("MYSQL_DSN")
+
+    // Disable replication collector because the current
+    // monitoring user does not have SLAVE MONITOR privilege.
+    disable_collectors = [
+        "slave_status",
+    ]
+}
+
+// =====================================================
+// 2. PROMETHEUS SCRAPE
+// =====================================================
+
+prometheus.scrape "mariadb" {
+    targets = prometheus.exporter.mysql.mariadb.targets
+
+    scrape_interval = "15s"
+
+    forward_to = [
+        prometheus.remote_write.prometheus.receiver,
+    ]
+}
+
+// =====================================================
+// 3. PROMETHEUS REMOTE WRITE
+// =====================================================
+
+prometheus.remote_write "prometheus" {
+    endpoint {
+        url = "http://prometheus:9090/api/v1/write"
+    }
+}
+
+// =====================================================
+// 4. MARIADB LOG FILE COLLECTION
+// =====================================================
+
+loki.source.file "mariadb_logs" {
+    targets = [
+        {
+            "__path__" = "/var/log/mysql/*.log",
+            "job"      = "mariadb",
+            "service"  = "mariadb",
+        },
+    ]
+
+    forward_to = [
+        loki.process.mariadb.receiver,
+    ]
+
+    file_match {
+        enabled     = true
+        sync_period = "5s"
+    }
+}
+
+otelcol.receiver.loki "mariadb" {
+    output {
+        logs = [
+            otelcol.exporter.file.mariadb.input,
+        ]
+    }
+}
+
+otelcol.exporter.file "mariadb" {
+    path           = "/var/log/export/mariadb-logs.json"
+    format         = "json"
+    append         = true
+    flush_interval = "1s"
+}
+
+loki.process "mariadb" {
+    forward_to = [
+        loki.write.default.receiver,
+        otelcol.receiver.loki.mariadb.receiver,
+    ]
+
+    stage.multiline {
+        firstline     = "^(\\d{6}\\s+\\d{1,2}:\\d{2}:\\d{2}|\\s+\\d+\\s+(Query|Connect|Quit|Execute|Prepare|Close stmt|Init DB|Statistics|Ping))"
+        max_wait_time = "3s"
+        max_lines     = 128
+    }
+
+    stage.regex {
+        expression = "traceparent='00-(?P<trace_id>[0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}'"
+    }
+
+    stage.structured_metadata {
+        values = {
+            trace_id = "",
+        }
+    }
+
+    // เพิ่ม Labels กลับเข้า Loki
+    stage.static_labels {
+        values = {
+            job     = "mariadb",
+            service = "mariadb",
+        }
+    }
+}
+
+// =====================================================
+// 5. LOKI WRITE
+// =====================================================
+
+loki.write "default" {
+    endpoint {
+        url = "http://loki:3100/loki/api/v1/push"    }
+}
+
+
+// =====================================================
+// 6. OPENTELEMETRY OTLP RECEIVER
+// =====================================================
+
+otelcol.receiver.otlp "app" {
+    grpc {
+        endpoint = "0.0.0.0:4317"
+    }
+
+    http {
+        endpoint = "0.0.0.0:4318"
+    }
+
+    output {
+        traces = [
+            otelcol.processor.batch.app.input,
+        ]
+    }
+}
+
+
+// =====================================================
+// 7. OPENTELEMETRY BATCH PROCESSOR
+// =====================================================
+
+otelcol.processor.batch "app" {
+    output {
+        traces = [
+            otelcol.exporter.otlp.tempo.input,
+        ]
+    }
+}
+
+
+// =====================================================
+// 8. TEMPO OTLP EXPORTER
+// =====================================================
+
+otelcol.exporter.otlp "tempo" {
+    client {
+        endpoint = "tempo:4317"
+
+        tls {
+            insecure = true
+        }
+    }
+}
+

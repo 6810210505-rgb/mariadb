@@ -1,0 +1,17 @@
+[mariadb]
+
+# General Log
+general-log=ON
+general-log-file=/var/log/mysql/general.log
+
+# Slow Query Log
+slow-query-log=ON
+slow-query-log-file=/var/log/mysql/slow.log
+long-query-time=0.5
+
+# Log Output
+log-output=FILE
+
+# Error Log
+log-error=/var/log/mysql/error.log
+

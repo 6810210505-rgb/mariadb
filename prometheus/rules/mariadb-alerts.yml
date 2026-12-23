@@ -1,0 +1,85 @@
+groups:
+  - name: mariadb-alerts
+    rules:
+
+      # 1. MariaDB ติดต่อไม่ได้
+      - alert: MariaDBDown
+        expr: mysql_up == 0
+        for: 0s
+        labels:
+          severity: critical
+          service: mariadb
+        annotations:
+          summary: "MariaDB is down"
+          description: "MariaDB exporter ไม่สามารถเชื่อมต่อ MariaDB ได้"
+
+      # 2. Exporter ติดต่อไม่ได้
+      - alert: MariaDBExporterDown
+        expr: 'up{job=~".*(maria|mysql).*"} == 0'
+        for: 30s
+        labels:
+          severity: critical
+          service: mariadb
+        annotations:
+          summary: "MariaDB Exporter is down"
+          description: "Prometheus ไม่สามารถ scrape MariaDB Exporter ได้"
+
+      # 3. Connection ใช้งานเกิน 80%
+      - alert: MariaDBHighConnections
+        expr: |
+          (
+            mysql_global_status_threads_connected
+            /
+            mysql_global_variables_max_connections
+          ) * 100 > 80
+        for: 2m
+        labels:
+          severity: warning
+          service: mariadb
+        annotations:
+          summary: "MariaDB connections are high"
+          description: "จำนวน Connection เกิน 80% ของ max_connections"
+
+      # 4. Query Rate สูง
+      - alert: MariaDBHighQueryRate
+        expr: rate(mysql_global_status_queries[5m]) > 500
+        for: 2m
+        labels:
+          severity: warning
+          service: mariadb
+        annotations:
+          summary: "MariaDB query rate is high"
+          description: "MariaDB มีอัตราการ Query มากกว่า 500 queries/sec"
+
+      # 5. Slow Query เพิ่มขึ้น
+      - alert: MariaDBSlowQueries
+        expr: increase(mysql_global_status_slow_queries[5m]) > 5
+        for: 1m
+        labels:
+          severity: warning
+          service: mariadb
+        annotations:
+          summary: "MariaDB slow queries detected"
+          description: "พบ Slow Query มากกว่า 5 ครั้งภายใน 5 นาที"
+
+      # 6. Thread ที่กำลังทำงานสูง
+      - alert: MariaDBHighRunningThreads
+        expr: mysql_global_status_threads_running > 30
+        for: 2m
+        labels:
+          severity: warning
+          service: mariadb
+        annotations:
+          summary: "MariaDB running threads are high"
+          description: "มี Threads ที่กำลังทำงานมากกว่า 30"
+
+      # 7. InnoDB Deadlock
+      - alert: MariaDBInnoDBDeadlocks
+        expr: increase(mysql_global_status_innodb_deadlocks[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          service: mariadb
+        annotations:
+          summary: "MariaDB InnoDB deadlock detected"
+          description: "ตรวจพบ InnoDB Deadlock ในช่วง 5 นาทีที่ผ่านมา"

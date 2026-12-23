@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+httpx
+pymysql
+
+opentelemetry-distro[otlp]
+opentelemetry-instrumentation-fastapi
+opentelemetry-instrumentation-httpx
+opentelemetry-instrumentation-pymysql
+opentelemetry-instrumentation-logging
